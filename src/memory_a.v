@@ -1,7 +1,11 @@
 /*
  * Activation memory: 4 rows x 4 ternary elements (2 bits each).
- * Read out per row with the skewed wavefront pattern; rows read as
- * 00 (= ternary zero) when not enabled.
+ *
+ * Read through a SINGLE port, addressed by (row, elem) -- the
+ * time-multiplexed single PE only ever computes one (row,col) output
+ * at a time (see control.v), so there is no skewed wavefront and no
+ * need for concurrent per-row read ports. Output is ternary 0 when
+ * not enabled.
  */
 
 `default_nettype none
@@ -12,9 +16,10 @@ module memory_a (
     input  wire [1:0] write_line,      // row 0..3
     input  wire [1:0] write_elem,      // element 0..3
     input  wire [1:0] data_in,
-    input  wire [3:0] read_enable,     // per-row
-    input  wire [7:0] read_elem,       // 2-bit element index per row
-    output wire [7:0] data_out         // 4 rows x 2-bit ternary
+    input  wire       read_enable,
+    input  wire [1:0] read_row,        // row 0..3
+    input  wire [1:0] read_elem,       // element 0..3
+    output wire [1:0] data_out         // one ternary operand
 );
 
     reg [1:0] mem [0:3][0:3];
@@ -24,14 +29,6 @@ module memory_a (
             mem[write_line][write_elem] <= data_in;
     end
 
-    genvar i;
-    generate
-        for (i = 0; i < 4; i = i + 1) begin : read_row
-            wire [1:0] elem = read_elem[2*i +: 2];
-            assign data_out[2*i +: 2] = read_enable[i]
-                ? mem[i][elem]
-                : 2'd0;
-        end
-    endgenerate
+    assign data_out = read_enable ? mem[read_row][read_elem] : 2'd0;
 
 endmodule

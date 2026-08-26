@@ -100,8 +100,11 @@ async def spi_send(dut, instr):
         drive(bit, 0, 1)
         await ClockCycles(dut.clk, SCLK_HALF)
     drive(0, 1, 0)
-    # Gap covers the data_ready pulse and a full RUN (10 cycles)
-    await ClockCycles(dut.clk, 14)
+    # Gap covers the data_ready pulse and a full RUN. RUN now time-
+    # multiplexes one PE across all 16 outputs: 1 issue cycle +
+    # 16 x (4 accumulate + 1 commit) = 81 cycles worst case; this
+    # wait covers it with margin.
+    await ClockCycles(dut.clk, 100)
 
 
 async def hw_reset(dut):
@@ -112,13 +115,10 @@ async def hw_reset(dut):
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 5)
-    if GL_TEST:
-        # gl_preheat (reference REPORT.md pattern): the PE pipeline
-        # regs are no-reset dfxtp cells and power up X in gate-level
-        # sim. A zero-operand RUN flushes them before real stimulus.
-        zero = [[0] * N for _ in range(N)]
-        await load_operands(dut, zero, zero)
-        await spi_send(dut, instr_run())
+    # No gl_preheat needed: the PE's no-reset a_reg/b_reg were only
+    # read by neighboring PEs in the old parallel array. With one PE
+    # and a_out/b_out left unconnected, they're dead logic -- nothing
+    # ever samples their power-up X.
 
 
 # ----------------------------------------------------------------------

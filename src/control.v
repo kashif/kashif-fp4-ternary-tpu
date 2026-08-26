@@ -1,6 +1,5 @@
 /*
- * Control unit — ported from the reference mini-TPU control.v (via the
- * companion Int7+1 design), 16-bit instruction, E2M1/ternary operands.
+ * Control unit -- time-multiplexed single-PE sequencer.
  *
  * Instruction format (16 bits, sent LSB-first over SPI):
  *
@@ -14,17 +13,23 @@
  *   RUN:   [13] int4_mode: 0 = memory B nibbles decode as E2M1
  *          (NVFP4 weights x ternary activations), 1 = they decode as
  *          INT4 two's complement (Bonsai-style ternary weights in
- *          memory A steering INT4 activations in memory B). Clears
- *          accumulators, streams the skewed wavefront for 10 cycles.
- *          Activation functions belong on the host, after cross-tile
- *          partial-sum accumulation and bias.
+ *          memory A steering INT4 activations in memory B).
+ *          Sequences all 16 (row,col) outputs through ONE physical
+ *          PE: for each output, 4 accumulate cycles (K=4, one per
+ *          contraction step -- unchanged from the parallel array)
+ *          followed by a commit cycle that latches the finished
+ *          accumulator into result_mem and clears the PE for the
+ *          next output. Total latency ~81 cycles -- still a small
+ *          fraction of the ~1500-cycle SPI transfer time a RUN's
+ *          operands take to load, so the 16x serialization is free
+ *          in practice. With no skewed wavefront to feed, a single
+ *          read port per memory replaces the old 4-concurrent-port
+ *          design.
  *
  *   STORE: [12:11] row, [10:9] col
  *          Latches the selection; result output holds until next STORE.
- *
- * Memories A and B share the same skewed read pattern (line i active
- * during counter in [i+1, i+3], element walking 0,1,2), identical to
- * the reference.
+ *          Reads result_mem, which (like the old per-PE accumulators)
+ *          holds every output until the next RUN overwrites it.
  */
 
 `default_nettype none
@@ -34,8 +39,8 @@ module control (
     input  wire        rst_n,
     input  wire [15:0] instruction,
 
-    output wire        array_write_enable,
-    output wire        array_clear,
+    output wire        pe_we,       // accumulate this cycle
+    output wire        pe_clr,      // clear PE accumulator (new output starting)
     output reg         int4_mode,
     output reg  [1:0]  store_row,
     output reg  [1:0]  store_col,
@@ -44,26 +49,28 @@ module control (
     output wire        mema_write_enable,
     output wire [1:0]  mema_write_line,
     output wire [1:0]  mema_write_elem,
-    output wire [3:0]  mema_read_enable,
-    output wire [7:0]  mema_read_elem,
+    output wire        mema_read_enable,
+    output wire [1:0]  mema_read_row,
+    output wire [1:0]  mema_read_elem,
 
     output wire [3:0]  memb_data_in,
     output wire        memb_write_enable,
     output wire [1:0]  memb_write_line,
     output wire [1:0]  memb_write_elem,
-    output wire [3:0]  memb_read_enable,
-    output wire [7:0]  memb_read_elem,
+    output wire        memb_read_enable,
+    output wire [1:0]  memb_read_col,
+    output wire [1:0]  memb_read_elem,
 
-    output reg         ready_to_send
+    output wire        result_write_enable,
+    output wire [1:0]  result_write_row,
+    output wire [1:0]  result_write_col,
+
+    output reg          ready_to_send
 );
 
     localparam [1:0] RUN   = 2'b01;
     localparam [1:0] LOAD  = 2'b10;
     localparam [1:0] STORE = 2'b11;
-
-    // Wavefront counter: useful range 1..10. The last product lands at
-    // t = (N-1) + 1 + (K-1) + (N-1) = 10 for N = K = 4.
-    reg [3:0] counter;
 
     wire [1:0] opcode     = instruction[15:14];
     wire       mem_select = instruction[13];
@@ -76,53 +83,93 @@ module control (
 
     wire is_load  = (opcode == LOAD);
     wire is_store = (opcode == STORE);
-    wire is_run   = (opcode == RUN) || (counter > 0);
 
-    // Latch the value-operand decode mode on each RUN; stationary
-    // during the wavefront.
+    // ------------------------------------------------------------------
+    // Sequencer: (cur_row, cur_col) walk the 16 outputs row-major; step
+    // walks the 4 contraction steps of the current output. `running`
+    // gates the 4 accumulate cycles; `commit` is the 1-cycle pulse
+    // that latches the finished output and advances to the next (or
+    // signals done on the last one). 2-bit row/col exactly spans
+    // 0..3, so no out-of-range guard is needed (unlike the 3x3 fleet
+    // chips' 2-bit-index-over-3-rows case).
+    // ------------------------------------------------------------------
+    reg [1:0] cur_row, cur_col;
+    reg [1:0] step;
+    reg       running;
+    reg       commit;
+
+    wire is_run_issue = (opcode == RUN) && !running && !commit;
+    wire last_output   = (cur_row == 2'd3) && (cur_col == 2'd3);
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             int4_mode <= 1'b0;
-        else if (opcode == RUN && counter == 4'd0)
+        else if (is_run_issue)
             int4_mode <= instruction[13];
     end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            counter       <= 4'd0;
+            cur_row       <= 2'd0;
+            cur_col       <= 2'd0;
+            step          <= 2'd0;
+            running       <= 1'b0;
+            commit        <= 1'b0;
             ready_to_send <= 1'b0;
-        end else if (counter == 4'd10) begin
-            counter       <= 4'd0;
-            ready_to_send <= 1'b1;
-        end else if (is_run)
-            counter <= counter + 4'd1;
-        else
+        end else begin
             ready_to_send <= 1'b0;
+            if (is_run_issue) begin
+                cur_row <= 2'd0;
+                cur_col <= 2'd0;
+                step    <= 2'd0;
+                running <= 1'b1;
+                commit  <= 1'b0;
+            end else if (running) begin
+                if (step == 2'd3) begin
+                    running <= 1'b0;
+                    commit  <= 1'b1;
+                end else begin
+                    step <= step + 2'd1;
+                end
+            end else if (commit) begin
+                commit <= 1'b0;
+                if (last_output) begin
+                    ready_to_send <= 1'b1;
+                end else begin
+                    if (cur_col == 2'd3) begin
+                        cur_row <= cur_row + 2'd1;
+                        cur_col <= 2'd0;
+                    end else begin
+                        cur_col <= cur_col + 2'd1;
+                    end
+                    step    <= 2'd0;
+                    running <= 1'b1;
+                end
+            end
+        end
     end
 
-    // ------------------------------------------------------------------
-    // Shared skewed read pattern (identical for A rows and B columns):
-    // line i streams its 4 elements during counter in [i+1, i+4].
-    // ------------------------------------------------------------------
-    wire [3:0] read_enable_shared;
-    wire [7:0] read_elem_shared;
+    // Memory reads: single port each, addressed by the current output
+    // and contraction step -- valid throughout `running`.
+    assign mema_read_enable = running;
+    assign mema_read_row    = cur_row;
+    assign mema_read_elem   = step;
 
-    genvar i;
-    generate
-        for (i = 0; i < 4; i = i + 1) begin : read_pattern_gen
-            assign read_enable_shared[i] = (counter > i) && (counter < (i + 5));
-            assign read_elem_shared[2*i +: 2] =
-                (counter == (i + 1)) ? 2'd0 :
-                (counter == (i + 2)) ? 2'd1 :
-                (counter == (i + 3)) ? 2'd2 :
-                (counter == (i + 4)) ? 2'd3 : 2'd0;
-        end
-    endgenerate
+    assign memb_read_enable = running;
+    assign memb_read_col    = cur_col;
+    assign memb_read_elem   = step;
 
-    assign mema_read_enable = read_enable_shared;
-    assign memb_read_enable = read_enable_shared;
-    assign mema_read_elem   = read_elem_shared;
-    assign memb_read_elem   = read_elem_shared;
+    // PE control: accumulate while running; clear one cycle before
+    // the first accumulate of an output (issue, or the commit cycle
+    // that precedes the next output) -- harmless on the very last
+    // commit, since the next RUN clears again anyway.
+    assign pe_we  = running;
+    assign pe_clr = is_run_issue || commit;
+
+    // Result memory: latch the finished accumulator on the commit cycle.
+    assign result_write_enable = commit;
+    assign result_write_row    = cur_row;
+    assign result_write_col    = cur_col;
 
     // ------------------------------------------------------------------
     // Write path
@@ -153,10 +200,5 @@ module control (
             store_col <= instruction[10:9];
         end
     end
-
-    assign array_write_enable = is_run;
-    // Clear accumulators on the RUN-issue cycle; the wavefront reads are
-    // still disabled then (counter == 0), so no products are lost.
-    assign array_clear        = (opcode == RUN) && (counter == 4'd0);
 
 endmodule
