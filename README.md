@@ -2,10 +2,12 @@
 
 # NVFP4 Ternary Mini-TPU
 
-A 4x4 output-stationary systolic array computing `C = A x W` with **NVFP4
-(E2M1) 4-bit floating-point weights** and **ternary {-1, 0, +1} activations**
-— and **no hardware multiplier anywhere**. Fits a Tiny Tapeout 1x2
-tile.
+Computes `C = A x W` with **NVFP4 (E2M1) 4-bit floating-point weights** and
+**ternary {-1, 0, +1} activations** — and **no hardware multiplier
+anywhere**. Runs on a single time-multiplexed PE (not a 16-PE array — SPI
+dominates latency either way, so spatial parallelism bought nothing but
+area). Fits a Tiny Tapeout 1x2 tile at 35.3% effective utilization, down
+from ~64% for the original 4x4 parallel array.
 
 - [Read the documentation for project](docs/info.md)
 
@@ -64,27 +66,36 @@ the deployed Bonsai ternary packing (2-bit slots); binary weights are the
 subset that never uses the zero code. Activation functions are host-side —
 they are only correct after cross-tile accumulation and bias.
 
-### A real systolic matmul
+### One PE, time-multiplexed across all 16 outputs
 
-The architecture is the silicon-proven
-[Mini-TPU v2](https://github.com/MILOUDIAS/IEEE_ttsky_mini_tpu_spi) scaled to
-4x4: operand memories, skewed 10-cycle wavefront, activations flowing right,
-weights flowing down, results accumulating in place. Both operand streams
-change every cycle — the array computes true dot products
-(`C[i][c] = sum_k A[i][k] * W[k][c]`, K = 4), verified against an independent
-golden model.
+Originally a 4x4 output-stationary systolic array scaled up from the
+silicon-proven [Mini-TPU v2](https://github.com/MILOUDIAS/IEEE_ttsky_mini_tpu_spi)
+(operand memories, skewed 10-cycle wavefront). Measuring real synthesis
+showed the 16 PEs' registers and replicated decode/mux-add logic were the
+dominant cost — for parallelism the SPI-bound interface never needed: a
+RUN's ~1500-cycle SPI load time dwarfs any plausible compute latency. So
+the array became a single PE, sequenced by a `(cur_row, cur_col, step)`
+controller through all 16 outputs, row-major, 4 accumulate cycles + 1
+commit cycle each:
 
 ```
-            W col 0    W col 1    W col 2    W col 3    (E2M1 nibbles, skewed)
-               |          |          |          |
-A row 0 --> [PE 00] -> [PE 01] -> [PE 02] -> [PE 03]    A rows: ternary codes
-               |          |          |          |
-A row 1 --> [PE 10] -> [PE 11] -> [PE 12] -> [PE 13]
-               |          |          |          |
-A row 2 --> [PE 20] -> [PE 21] -> [PE 22] -> [PE 23]
-               |          |          |          |
-A row 3 --> [PE 30] -> [PE 31] -> [PE 32] -> [PE 33]
+RUN issued -> for (row,col) in 16 outputs, row-major:
+                for step in 0..3: acc += (mode ? int4 : e2m1)(W[col][step]) * ternary(A[row][step])  (4 cycles)
+                result_mem[row][col] <= acc; acc <= 0                                                  (1 commit cycle)
+              ready_to_send
 ```
+
+~81 cycles total — still under 6% of the SPI load time, so the 16x
+serialization is free. `pe.v` is byte-for-byte unchanged; only the
+execution strategy (spatial -> temporal) and the memory read ports (4
+concurrent -> 1 each, since there's no more skewed wavefront to feed)
+changed. A bonus: the old design needed a `gl_preheat` throwaway RUN in
+gate-level tests to flush X from `pe.v`'s no-reset pipeline registers,
+because neighboring PEs read them; with one PE and its pass-through ports
+unconnected, those registers are dead and the preheat is gone too.
+`C = A(4x4) x W(4x4)` is exact in 7-bit accumulators (max |C| = 48), K=4
+divides the NVFP4 16-element block exactly. Verified bit-exact against the
+same independent golden model the parallel array used.
 
 ### SPI instruction set (16 bits, LSB-first; SCLK <= clk/6)
 
@@ -92,7 +103,7 @@ A row 3 --> [PE 30] -> [PE 31] -> [PE 32] -> [PE 33]
 |-------------|------------------------|-------------|
 | `LOAD A`    | `10 0 rr 0ee 000000tt` | Ternary activation into row `r`, element `e` |
 | `LOAD B`    | `10 1 cc 0kk 0000wwww` | E2M1 nibble into column `c`, step `k` |
-| `RUN`       | `01 m 0000000000000`   | Clear accumulators, run 10 cycles; `m`=0 E2M1 weights, `m`=1 INT4 mode (Bonsai) |
+| `RUN`       | `01 m 0000000000000`   | Clear accumulators, run all 16 outputs on one PE (~81 cycles); `m`=0 E2M1 weights, `m`=1 INT4 mode (Bonsai) |
 | `STORE`     | `11 0 rr cc 000000000` | C[r][c] as sign-extended byte on `uo_out` |
 
 Pins: `ui[0]`=MOSI, `ui[1]`=CS, `ui[2]`=SCLK; `uo_out`=result byte;
@@ -104,13 +115,13 @@ Pins: `ui[0]`=MOSI, `ui[1]`=CS, `ui[2]`=SCLK; `uo_out`=result byte;
 ```
 src/
   project.v     # Top-level TT module (tt_um_kashif_fp4_ternary_tpu)
-  tpu.v         # Core: control + memories + array + result mux
+  tpu.v         # Core: control + memories + ONE PE + result memory + result mux
   spi.v         # SPI instruction receiver, 16-bit, receive-only
-  control.v     # LOAD/RUN/STORE decode, skewed wavefront counter
-  memory_a.v    # Activations: 4x4 ternary (2-bit)
-  memory_b.v    # Weights: 4x4 E2M1 nibbles
-  array.v       # 4x4 systolic array, 7-bit exact accumulators
-  pe.v          # E2M1 decode + ternary mux-add MAC (no multiplier)
+  control.v     # LOAD/RUN/STORE decode, (row,col,step) sequencer
+  memory_a.v    # Activations: 4x4 ternary (2-bit), single-port read
+  memory_b.v    # Weights: 4x4 E2M1 nibbles, single-port read
+  result_mem.v  # 16 x 7-bit result store, addressed by (row,col)
+  pe.v          # E2M1 decode + ternary mux-add MAC (one instance, reused)
 test/
   tb.v          # Verilog testbench (GL_TEST compatible)
   test.py       # 7 cocotb tests with independent golden model
@@ -136,7 +147,10 @@ info.yaml       # TT metadata: 1x2 tile, 5 MHz, SKY130A
 ## Target
 
 - **Shuttle**: TTSKY26c (SkyWater SKY130A)
-- **Tile**: 1x2 (2 tiles of ~167x108 um)
+- **Tile**: 1x2 (2 tiles of ~167x108 um) — measured 40.7% GPL / 35.3%
+  effective utilization (down from ~64% for the original 4x4 parallel
+  array); a 1x1 attempt was tried and correctly failed detailed placement
+  at ~70.6% effective (see REPORT.md §4)
 - **Clock**: 5 MHz (SPI SCLK <= 833 kHz)
 
 ## References

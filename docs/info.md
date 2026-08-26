@@ -5,11 +5,11 @@ sections.
 
 ## How it works
 
-A mini TPU built around a **4x4 output-stationary systolic array** that
-computes `C = A x W` with **ternary activations {-1, 0, +1}** and **NVFP4
-(E2M1) 4-bit floating-point weights** — the format introduced in NVIDIA
-Blackwell Tensor Cores. There is **no hardware multiplier anywhere**: with
-ternary activations the multiply-accumulate reduces to a mux-add,
+A mini TPU that computes `C = A x W` with **ternary activations
+{-1, 0, +1}** and **NVFP4 (E2M1) 4-bit floating-point weights** — the
+format introduced in NVIDIA Blackwell Tensor Cores. There is **no hardware
+multiplier anywhere**: with ternary activations the multiply-accumulate
+reduces to a mux-add,
 
 ```
 +1 -> acc += w      -1 -> acc -= w      0 -> acc unchanged
@@ -25,11 +25,15 @@ NVFP4 is the more accurate of the two (smaller blocks isolate outliers;
 FP8 scales are far finer than powers of two), and the exact integer
 accumulators let the host apply per-block scales to bit-exact partial sums.
 
-Architecture, SPI protocol, and skewed-wavefront control follow the proven
-reference mini-TPU
-([MILOUDIAS/IEEE_ttsky_mini_tpu_spi](https://github.com/MILOUDIAS/IEEE_ttsky_mini_tpu_spi)):
-activations flow right, weights flow down, both streams change every cycle
-(real dot products), and a full matmul runs in a 10-cycle wavefront.
+The math runs on **one time-multiplexed processing element**, not a spatial
+array: a SPI-driven design is completely SPI-bound (a RUN's operands take
+~1500 SPI clocks to load), so a RUN's compute latency is practically free
+no matter how many outputs share one PE. The original 4x4 systolic array
+(SPI protocol and skewed-wavefront control from the proven reference
+mini-TPU, [MILOUDIAS/IEEE_ttsky_mini_tpu_spi](https://github.com/MILOUDIAS/IEEE_ttsky_mini_tpu_spi))
+spent most of its area on 16-way spatial parallelism that bought nothing;
+serializing to one PE cut chip area ~45.5% and dropped effective
+utilization on the 1x2 tile from ~64% to 35.3%.
 
 Activation functions are host-side: they are only correct after cross-tile
 partial-sum accumulation and bias, which happen on the host anyway.
@@ -52,16 +56,18 @@ cost: one 7-bit 2:1 mux per PE.
 |-------------|------------------------|-------------|
 | `LOAD A`    | `10 0 rr 0ee 000000tt` | Ternary activation `t` (00=0, 01=+1, 10=-1) into row `r` (0-3), element `e` (0-3) |
 | `LOAD B`    | `10 1 cc 0kk 0000wwww` | E2M1 weight nibble into column `c` (0-3), step `k` (0-3) |
-| `RUN`       | `01 m 0000000000000`   | Clear accumulators, run the wavefront (10 cycles); `m`=0 E2M1 weight decode, `m`=1 INT4 decode (Bonsai mode) |
+| `RUN`       | `01 m 0000000000000`   | Clear accumulators, run all 16 outputs on one PE (~81 cycles); `m`=0 E2M1 weight decode, `m`=1 INT4 decode (Bonsai mode) |
 | `STORE`     | `11 0 rr cc 000000000` | Drive C[r][c] (sign-extended byte) on `uo_out` |
 
-After power-up, issue one throwaway RUN before the first real matmul: the
-PE pipeline registers are no-reset cells (area optimization from the
-reference) and hold random values until a wavefront flushes them.
+No throwaway RUN needed after power-up: the PE's pass-through pipeline
+registers (still no-reset cells, an area optimization from the reference)
+are only read by neighboring PEs in a spatial array. With one PE and those
+ports unconnected, they're dead logic — nothing ever samples their
+power-up value, X or otherwise.
 
 SCLK must be at most clk/6 (the SPI bit counter crosses clock domains
 unsynchronised, as in the reference). The `ready` pin (uio[1]) pulses when a
-RUN completes; alternatively just wait 10+ clock cycles. The SPI is
+RUN completes; alternatively just wait ~81+ clock cycles. The SPI is
 receive-only: all results are read via STORE on `uo_out` (the reference's
 MISO readback stream is omitted to save area).
 

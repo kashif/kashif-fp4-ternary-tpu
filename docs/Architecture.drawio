@@ -1,44 +1,48 @@
 <mxfile host="app.diagrams.net" type="device">
   <diagram id="arch" name="Architecture">
-    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="700" math="0" shadow="0">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="740" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
-        <mxCell id="title" value="NVFP4 Ternary Mini-TPU — Architecture (Tiny Tapeout 1x2 tile, no multipliers)" style="text;html=1;fontSize=18;fontStyle=1;align=center;" vertex="1" parent="1">
-          <mxGeometry x="150" y="20" width="800" height="30" as="geometry" />
+        <mxCell id="title" value="NVFP4 Ternary Mini-TPU — Architecture (Tiny Tapeout 1x2 tile, time-multiplexed single PE)" style="text;html=1;fontSize=17;fontStyle=1;align=center;" vertex="1" parent="1">
+          <mxGeometry x="130" y="20" width="840" height="30" as="geometry" />
         </mxCell>
 
-        <mxCell id="host" value="SPI Host&#10;(RP2040 / testbench)&#10;applies NVFP4/MXFP4&#10;block scales in software" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
-          <mxGeometry x="40" y="270" width="140" height="90" as="geometry" />
+        <mxCell id="host" value="SPI Host&#10;(RP2040 / testbench)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="300" width="130" height="70" as="geometry" />
         </mxCell>
 
-        <mxCell id="spi" value="SPI receiver&#10;16-bit instruction&#10;(LSB-first, receive-only)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
-          <mxGeometry x="240" y="270" width="150" height="90" as="geometry" />
+        <mxCell id="spi" value="SPI slave&#10;16-bit instruction&#10;(LSB-first, receive-only)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="240" y="290" width="140" height="90" as="geometry" />
         </mxCell>
 
-        <mxCell id="ctrl" value="Control unit&#10;LOAD / RUN / STORE&#10;skewed wavefront counter&#10;(10 cycles per RUN)&#10;decode-mode flag latched at RUN" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
-          <mxGeometry x="450" y="255" width="180" height="120" as="geometry" />
+        <mxCell id="ctrl" value="Control unit / sequencer&#10;LOAD / RUN / STORE&#10;(cur_row, cur_col, step) walks&#10;all 16 outputs, ~81 cycles/RUN" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="450" y="270" width="200" height="120" as="geometry" />
         </mxCell>
 
-        <mxCell id="mema" value="Memory A (activations)&#10;4 rows x 4 ternary (2-bit)&#10;00=0, 01=+1, 10=-1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
-          <mxGeometry x="700" y="120" width="190" height="80" as="geometry" />
+        <mxCell id="mema" value="Memory A (activations)&#10;4 rows x 4 ternary (2-bit)&#10;SINGLE port: addr = (row, elem)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
+          <mxGeometry x="720" y="120" width="200" height="80" as="geometry" />
         </mxCell>
 
-        <mxCell id="memb" value="Memory B (weights)&#10;4 cols x 4 value nibbles&#10;(E2M1 mode 0 / INT4 mode 1)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
-          <mxGeometry x="700" y="430" width="190" height="80" as="geometry" />
+        <mxCell id="memb" value="Memory B (weights)&#10;4 cols x 4 E2M1/INT4 nibbles&#10;SINGLE port: addr = (col, elem)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
+          <mxGeometry x="720" y="460" width="200" height="80" as="geometry" />
         </mxCell>
 
-        <mxCell id="array" value="4x4 systolic array&#10;output-stationary&#10;PE: acc += (+w / -w / 0) by ternary code&#10;mux-add, NO multiplier&#10;7-bit exact accumulators" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
-          <mxGeometry x="700" y="240" width="230" height="140" as="geometry" />
+        <mxCell id="pe" value="ONE PE, time-multiplexed&#10;E2M1/INT4 dual decode + ternary&#10;mux-add, NO multiplier&#10;reused 16x/RUN instead of 16&#10;spatial copies; 7-bit exact acc" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="720" y="260" width="200" height="140" as="geometry" />
         </mxCell>
 
-        <mxCell id="mux" value="Result mux&#10;STORE {row, col}&#10;sign-extend to 8 bits" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
-          <mxGeometry x="700" y="580" width="190" height="90" as="geometry" />
+        <mxCell id="resmem" value="Result memory&#10;16 x 7-bit (row-major)&#10;written once per output, on commit" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="720" y="580" width="200" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mux" value="Result mux&#10;STORE {row, col}&#10;sign-extend 7-bit -&gt; 8-bit byte" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="720" y="680" width="200" height="70" as="geometry" />
         </mxCell>
 
         <mxCell id="uo" value="uo_out[7:0]&#10;result byte" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
-          <mxGeometry x="970" y="595" width="110" height="60" as="geometry" />
+          <mxGeometry x="980" y="685" width="110" height="60" as="geometry" />
         </mxCell>
 
         <mxCell id="e1" value="ui[0] MOSI, ui[1] CS, ui[2] SCLK" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="host" target="spi">
@@ -47,35 +51,41 @@
         <mxCell id="e2" value="instruction[15:0]&#10;(1-cycle pulse)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="spi" target="ctrl">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e3" value="write / skewed read" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.75;exitY=0;" edge="1" parent="1" source="ctrl" target="mema">
+        <mxCell id="e3" value="write / single-port read&#10;addr = (cur_row, step)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.75;exitY=0;" edge="1" parent="1" source="ctrl" target="mema">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e4" value="write / skewed read" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.75;exitY=1;" edge="1" parent="1" source="ctrl" target="memb">
+        <mxCell id="e4" value="write / single-port read&#10;addr = (cur_col, step)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.75;exitY=1;" edge="1" parent="1" source="ctrl" target="memb">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e5" value="a_in: 4 x ternary (8b)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="mema" target="array">
+        <mxCell id="e5" value="a_in: ONE ternary code (2b)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="mema" target="pe">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e6" value="b_in: 4 x value nibble (16b)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" edge="1" parent="1" source="memb" target="array">
+        <mxCell id="e6" value="b_in: ONE E2M1/INT4 nibble" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" edge="1" parent="1" source="memb" target="pe">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e7" value="we / clr" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="ctrl" target="array">
+        <mxCell id="e7" value="pe_we / pe_clr" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="ctrl" target="pe">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e8" value="16 x 7-bit accumulators (112b)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=1;exitY=0.75;entryX=1;entryY=0;" edge="1" parent="1" source="array" target="mux">
+        <mxCell id="e8" value="c_out: 7-bit (write on commit)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="pe" target="resmem">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e9" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="mux" target="uo">
+        <mxCell id="e8b" value="write addr = (cur_row, cur_col)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;" edge="1" parent="1" source="ctrl" target="resmem">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e11" value="ready → uio[1]" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.25;exitY=1;dashed=1;" edge="1" parent="1" source="ctrl">
+        <mxCell id="e9" value="read addr = (store_row, store_col)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="resmem" target="mux">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e10" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;" edge="1" parent="1" source="mux" target="uo">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e11" value="ready -&gt; uio[1]" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;exitX=0.25;exitY=1;dashed=1;" edge="1" parent="1" source="ctrl">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="480" y="660" as="targetPoint" />
+            <mxPoint x="480" y="720" as="targetPoint" />
           </mxGeometry>
         </mxCell>
 
-        <mxCell id="note" value="E2M1 element type is shared by NVFP4 and MXFP4; the formats differ only in block scaling (NVFP4: 16-element blocks, E4M3 scales + FP32 tensor scale; MXFP4: 32-element blocks, E8M0 scales), which the host applies to the chip's exact integer partial sums. SPI is receive-only: results are read via STORE on uo_out." style="text;html=1;whiteSpace=wrap;fontSize=11;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
-          <mxGeometry x="40" y="80" width="580" height="90" as="geometry" />
+        <mxCell id="note" value="Why one PE instead of sixteen: RUN's ~81-cycle latency (16 outputs x 4 accumulate + 1 commit) is still under 6% of the ~1500 SPI clocks a RUN's operands take to load — spatial parallelism bought nothing but area, and 16 PEs was the largest replication factor in the fleet. Removing it also removes the reason the memories needed 4 concurrent read ports (the old skewed wavefront): now one port each. Bonus: pe.v's no-reset a_reg/b_reg no longer need a gl_preheat throwaway RUN in gate-level tests, since with a_out/b_out unconnected they're dead logic. Numerics unchanged: same E2M1/INT4 dual decode + ternary mux-add (see pe.v), same 7-bit exact accumulation. Measured: ~64% effective on 1x2 (4x4 array) -&gt; 35.3% effective on 1x2 (this design); a 1x1 attempt (~70.6% predicted) correctly failed placement, confirming the safe/unsafe boundary sits between 65% and 70%, not just before 79%. Area fell ~45.5%." style="text;html=1;whiteSpace=wrap;fontSize=11;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="40" y="80" width="660" height="180" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>
